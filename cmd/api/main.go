@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type recordStore interface {
@@ -20,6 +21,10 @@ type recordStore interface {
 
 type Server struct {
 	DB recordStore
+}
+
+type recordScanner interface {
+	Scan(dest ...any) error
 }
 
 func validateRecordRequiredFields(title, artist string) error {
@@ -33,19 +38,82 @@ func validateRecordRequiredFields(title, artist string) error {
 	}
 }
 
+func optionalStringArg(value *string) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+func optionalIntArg(value *int) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+func stringPtr(value pgtype.Text) *string {
+	if !value.Valid {
+		return nil
+	}
+	return &value.String
+}
+
+func intPtr(value pgtype.Int4) *int {
+	if !value.Valid {
+		return nil
+	}
+	result := int(value.Int32)
+	return &result
+}
+
+func scanRecord(scanner recordScanner) (generated.Record, error) {
+	var record generated.Record
+	var label pgtype.Text
+	var format pgtype.Text
+	var releaseYear pgtype.Int4
+	var country pgtype.Text
+	var condition pgtype.Text
+	var notes pgtype.Text
+
+	err := scanner.Scan(
+		&record.Id,
+		&record.Title,
+		&record.Artist,
+		&label,
+		&format,
+		&releaseYear,
+		&country,
+		&condition,
+		&notes,
+		&record.CreatedAt,
+		&record.UpdatedAt,
+	)
+	if err != nil {
+		return record, err
+	}
+
+	record.Label = stringPtr(label)
+	record.Format = stringPtr(format)
+	record.ReleaseYear = intPtr(releaseYear)
+	record.Country = stringPtr(country)
+	record.Condition = stringPtr(condition)
+	record.Notes = stringPtr(notes)
+
+	return record, nil
+}
+
 func (s *Server) GetRecords(c *gin.Context, params generated.GetRecordsParams) {
 	query := `
-		SELECT id, title, artist, created_at, updated_at
-		FROM records
+			SELECT id, title, artist, label, format, release_year, country, condition, notes, created_at, updated_at
+			FROM records
 	`
 	args := []any{}
 
-	// Optional full-text-ish search via the `q` query parameter.
-	// TODO: extend the match to `label` and `notes` once those columns exist.
 	if params.Q != nil && *params.Q != "" {
 		query += `
-		WHERE title ILIKE $1 OR artist ILIKE $1
-		`
+			WHERE title ILIKE $1 OR artist ILIKE $1 OR label ILIKE $1 OR notes ILIKE $1
+			`
 		args = append(args, "%"+*params.Q+"%")
 	}
 
@@ -64,16 +132,7 @@ func (s *Server) GetRecords(c *gin.Context, params generated.GetRecordsParams) {
 
 	records := []generated.Record{}
 	for rows.Next() {
-		var record generated.Record
-
-		err := rows.Scan(
-			&record.Id,
-			&record.Title,
-			&record.Artist,
-			&record.CreatedAt,
-			&record.UpdatedAt,
-		)
-
+		record, err := scanRecord(rows)
 		if err != nil {
 			c.JSON(500, gin.H{"error": err.Error()})
 			return
@@ -98,22 +157,31 @@ func (s *Server) PostRecords(c *gin.Context) {
 	}
 
 	var record generated.Record
-	err := s.DB.QueryRow(
+	record, err := scanRecord(s.DB.QueryRow(
 		context.Background(),
 		`
-		INSERT INTO records (title, artist)
-		VALUES ($1, $2)
-		RETURNING id, title, artist, created_at, updated_at
-		`,
+			INSERT INTO records (
+				title,
+				artist,
+				label,
+				format,
+				release_year,
+				country,
+				condition,
+				notes
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			RETURNING id, title, artist, label, format, release_year, country, condition, notes, created_at, updated_at
+			`,
 		req.Title,
 		req.Artist,
-	).Scan(
-		&record.Id,
-		&record.Title,
-		&record.Artist,
-		&record.CreatedAt,
-		&record.UpdatedAt,
-	)
+		optionalStringArg(req.Label),
+		optionalStringArg(req.Format),
+		optionalIntArg(req.ReleaseYear),
+		optionalStringArg(req.Country),
+		optionalStringArg(req.Condition),
+		optionalStringArg(req.Notes),
+	))
 
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -123,23 +191,15 @@ func (s *Server) PostRecords(c *gin.Context) {
 }
 
 func (s *Server) GetRecordsId(c *gin.Context, id generated.RecordId) {
-	var record generated.Record
-
-	err := s.DB.QueryRow(
+	record, err := scanRecord(s.DB.QueryRow(
 		context.Background(),
 		`
-		SELECT id, title, artist, created_at, updated_at
-		FROM records
-		WHERE id = $1
-		`,
+			SELECT id, title, artist, label, format, release_year, country, condition, notes, created_at, updated_at
+			FROM records
+			WHERE id = $1
+			`,
 		id,
-	).Scan(
-		&record.Id,
-		&record.Title,
-		&record.Artist,
-		&record.CreatedAt,
-		&record.UpdatedAt,
-	)
+	))
 
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -167,24 +227,33 @@ func (s *Server) PutRecordsId(c *gin.Context, id generated.RecordId) {
 	}
 
 	var record generated.Record
-	err := s.DB.QueryRow(
+	record, err := scanRecord(s.DB.QueryRow(
 		context.Background(),
 		`
-		UPDATE records
-		SET title = $1, artist = $2, updated_at = NOW()
-		WHERE id = $3
-		RETURNING id, title, artist, created_at, updated_at
-		`,
+			UPDATE records
+			SET
+				title = $1,
+				artist = $2,
+				label = $3,
+				format = $4,
+				release_year = $5,
+				country = $6,
+				condition = $7,
+				notes = $8,
+				updated_at = NOW()
+			WHERE id = $9
+			RETURNING id, title, artist, label, format, release_year, country, condition, notes, created_at, updated_at
+			`,
 		req.Title,
 		req.Artist,
+		optionalStringArg(req.Label),
+		optionalStringArg(req.Format),
+		optionalIntArg(req.ReleaseYear),
+		optionalStringArg(req.Country),
+		optionalStringArg(req.Condition),
+		optionalStringArg(req.Notes),
 		id,
-	).Scan(
-		&record.Id,
-		&record.Title,
-		&record.Artist,
-		&record.CreatedAt,
-		&record.UpdatedAt,
-	)
+	))
 
 	if err != nil {
 		if err == pgx.ErrNoRows {
