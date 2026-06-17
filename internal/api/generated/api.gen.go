@@ -25,6 +25,11 @@ type CreateRecordRequest struct {
 	Title       string  `json:"title"`
 }
 
+// Error defines model for Error.
+type Error struct {
+	Error string `json:"error"`
+}
+
 // Record defines model for Record.
 type Record struct {
 	Artist      string             `json:"artist"`

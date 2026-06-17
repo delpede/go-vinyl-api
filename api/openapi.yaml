@@ -42,6 +42,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Record"
+        "400":
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /records/{id}:
     get:
@@ -75,6 +81,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Record"
+        "400":
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: Record not found
 
@@ -163,3 +175,11 @@ components:
     UpdateRecordRequest:
       allOf:
         - $ref: "#/components/schemas/CreateRecordRequest"
+
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string

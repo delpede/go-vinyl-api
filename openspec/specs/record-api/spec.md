@@ -1,5 +1,11 @@
 # Record API Specification
 
+## Purpose
+
+Define the HTTP API for managing a vinyl record collection, including record
+creation, listing, search, retrieval, update, deletion, and the record
+representation returned by the API.
+
 ## Requirements
 
 ### Requirement: Create record
